@@ -248,22 +248,24 @@ class OrderController extends Controller
                 $groups[$key]++;
             }
 
-            // Allocate pay amount proportionally to photo counts
+            // Allocate equally using ceil(totalPhotos / numEmployees)
             $allocatedTotal = 0.0;
-            $i = 0;
             $groupKeys = array_keys($groups);
-            $numGroups = count($groupKeys);
+            $numEmployees = count($groupKeys);
+            $perEmployee = (int) ceil($totalPhotos / max(1, $numEmployees));
+            $i = 0;
 
             foreach ($groupKeys as $key) {
-                $count = $groups[$key];
                 $i++;
-                if ($i < $numGroups) {
-                    $share = round($totalPay * ($count / $totalPhotos), 2);
+                if ($i < $numEmployees) {
+                    $share = round($totalPay / $numEmployees, 2);
                     $allocatedTotal += $share;
                 } else {
                     // last group gets remaining to avoid rounding issues
                     $share = round($totalPay - $allocatedTotal, 2);
                 }
+
+                $count = $perEmployee;
 
                 $employeeId = is_numeric($key) ? (int) $key : null;
                 $employeeName = 'Unknown';
