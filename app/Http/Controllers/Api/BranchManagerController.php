@@ -76,6 +76,11 @@ class BranchManagerController extends Controller
     public function getBranchStaff(Request $request): JsonResponse
     {
         $manager = $request->user();
+
+        // Ensure authenticated user is a BranchManager instance
+        if (!$manager || !($manager instanceof BranchManager)) {
+            return $this->errorResponse('Unauthorized: branch manager authentication required', Response::HTTP_UNAUTHORIZED);
+        }
         $limit = $request->input('limit', 10);
         $page = $request->input('page', 1);
 
