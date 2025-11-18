@@ -171,6 +171,7 @@ Route::middleware(['auth:branch-manager'])->prefix('branch-manager')->group(func
     
     // Stickers
     Route::post('/stickers', [StickerController::class, 'store']);
+    Route::get('/stickers', [StickerController::class, 'index']);
     Route::get('/stickers/{id}', [StickerController::class, 'show']);
 });
 

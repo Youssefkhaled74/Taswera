@@ -195,7 +195,7 @@ class PhotoLookupController extends Controller
     public function updateSelectedPhoto(Request $request, PhotoSelected $selected): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'photo' => 'required|image|max:10240',
+            'photo' => 'required|image',
         ]);
 
         if ($validator->fails()) {
