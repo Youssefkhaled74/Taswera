@@ -293,6 +293,69 @@ class OrderController extends Controller
         return new OrderResource($order);
     }
 
+    /**
+     * Cancel an order and update related SyncJob(s).
+     *
+     * - Marks the order status as 'canceled'.
+     * - Marks any pending/failed SyncJob records with the same order prefix as 'canceled'
+     *   so the cron sender won't push them.
+     * - If there are already synced jobs for this order, create a cancellation SyncJob
+     *   with status 'canceled' so the remote service can remove or update its records.
+     */
+    public function cancelOrder(Request $request, $orderId)
+    {
+        $order = Order::with('shift')->find($orderId);
+
+        if (!$order) {
+            return $this->errorResponse('Order not found', Response::HTTP_NOT_FOUND);
+        }
+
+        if ($order->status === 'canceled') {
+            return $this->successResponse([], 'Order already canceled');
+        }
+
+        try {
+            DB::transaction(function () use ($order) {
+                // Mark order canceled
+                $order->status = 'canceled';
+                $order->save();
+
+                // Find related sync jobs by order prefix
+                $syncJobs = SyncJob::where('orderprefixcode', $order->barcode_prefix)->get();
+
+                // Mark pending/failed jobs as canceled
+                foreach ($syncJobs as $job) {
+                    if (in_array($job->status, ['pending', 'failed'])) {
+                        $job->update(['status' => 'canceled']);
+                    }
+                }
+
+                // If any job already synced on remote, create an explicit cancellation job
+                $hasSynced = $syncJobs->contains(function ($j) {
+                    return $j->status === 'synced';
+                });
+
+                if ($hasSynced) {
+                    SyncJob::create([
+                        'branch_id' => $order->branch_id,
+                        'employee_id' => null,
+                        'employeeName' => 'system',
+                        'pay_amount' => 0,
+                        'orderprefixcode' => $order->barcode_prefix ?? 'N/A',
+                        'status' => 'canceled',
+                        'shift_name' => $order->shift ? $order->shift->name : 'N/A',
+                        'orderphone' => $order->phone_number ?? 'N/A',
+                        'number_of_photos' => 0,
+                    ]);
+                }
+            });
+
+            return $this->successResponse([], 'Order canceled and related sync jobs updated');
+        } catch (\Exception $e) {
+            return $this->errorResponse($e->getMessage(), Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
+
 
     public function getOrderPhotos(Request $request, $prefix): JsonResponse
     {

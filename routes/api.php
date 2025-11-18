@@ -139,6 +139,8 @@ Route::middleware(['auth:branch-manager'])->prefix('branch-manager')->group(func
     Route::get('orders', [OfflineDashboardOrderController::class, 'index']);
     Route::post('orders/upload-and-create', [OfflineDashboardOrderController::class, 'uploadPhotosAndCreate']);
     Route::post('/orders_submit/{orderId}', [OfflineDashboardOrderController::class, 'submitOrder']);
+    // Cancel order endpoint - marks order canceled and updates related SyncJob(s)
+    Route::post('orders/{order}/cancel', [OfflineDashboardOrderController::class, 'cancelOrder']);
     Route::get('orders/{prefix}/photos', [OfflineDashboardOrderController::class, 'getOrderPhotos']);
     //Shift Logic
 
