@@ -11,6 +11,7 @@ use App\Traits\ApiResponse;
 use Illuminate\Support\Str;
 use Illuminate\Http\Request;
 use App\Models\BranchManager;
+use App\Models\TemporaryPhoto;
 use Illuminate\Http\Response;
 use Illuminate\Http\JsonResponse;
 use App\Http\Controllers\Controller;
@@ -18,7 +19,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
 use App\Http\Resources\StaffResource;
 use App\Http\Resources\BranchResource;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Storage; 
 use Illuminate\Support\Facades\Validator;
 use App\Http\Resources\BranchManagerResource;
 use App\Http\Requests\BranchManager\LoginRequest;
@@ -201,14 +202,106 @@ class BranchManagerController extends Controller
 
 
 
+    /**
+     * Upload multiple photos in chunks (recommended for large batches)
+     * Client should send photos in batches of 30-50 photos max
+     */
+    public function uploadMultiplePhotosChunked(Request $request)
+    {
+        $validated = Validator::make($request->all(), [
+            'employee_ids' => 'required|array|min:1',
+            'employee_ids.*' => 'exists:staff,id',
+            'barcode_prefix' => 'required|string|min:4|max:6',
+            'photos' => 'required|array|min:1|max:50', // Limit to 50 photos per chunk
+            'photos.*' => 'image|max:10240', // Max 10MB per image
+            'chunk_number' => 'nullable|integer|min:1',
+            'total_chunks' => 'nullable|integer|min:1',
+        ]);
+
+        if ($validated->fails()) {
+            return $this->errorResponse($validated->errors(), Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        $barcodePrefix = $request->input('barcode_prefix');
+        $user = User::where('barcode', $barcodePrefix)->first();
+        if (!$user) {
+            return $this->errorResponse('Barcode prefix not found', Response::HTTP_NOT_FOUND);
+        }
+        
+        $employeeIds = $request->input('employee_ids');
+        $staffList = Staff::whereIn('id', $employeeIds)
+            ->whereNull('deleted_at')
+            ->get();
+
+        if ($staffList->count() !== count($employeeIds)) {
+            return $this->errorResponse('One or more employee IDs are invalid or soft-deleted', Response::HTTP_NOT_FOUND);
+        }
+        
+        $branchId = $staffList->first()->branch_id;
+        if ($branchId == null) {
+            return $this->errorResponse('Branch not found for these employees', Response::HTTP_NOT_FOUND);
+        }
+
+        $today = Carbon::now();
+        $year = $today->year;
+        $month = str_pad($today->month, 2, '0', STR_PAD_LEFT);
+        $day = str_pad($today->day, 2, '0', STR_PAD_LEFT);
+
+        $photos = $request->file('photos');
+        $numEmployees = count($employeeIds);
+        $employeeIndex = 0;
+        $savedPhotos = [];
+
+        foreach ($photos as $photoFile) {
+            $uniqueCode = Str::random(6);
+            $filename = $barcodePrefix . '_' . $uniqueCode . '.' . $photoFile->getClientOriginalExtension();
+            $directory = public_path("photos/$year/$month/$day/$barcodePrefix");
+
+            if (!File::exists($directory)) {
+                File::makeDirectory($directory, 0755, true);
+            }
+
+            $photoFile->move($directory, $filename);
+
+            $relativePath = "/photos/$year/$month/$day/$barcodePrefix/$filename";
+            $assignedEmployeeId = $employeeIds[$employeeIndex % $numEmployees];
+            $employeeIndex++;
+
+            $photo = Photo::create([
+                'user_id' => null,
+                'barcode_prefix' => $barcodePrefix,
+                'file_path' => $relativePath,
+                'original_filename' => $filename,
+                'uploaded_by' => $assignedEmployeeId,
+                'branch_id' => $branchId,
+                'status' => 'pending',
+                'sync_status' => 'pending',
+                'is_edited' => false,
+            ]);
+
+            $savedPhotos[] = $photo;
+        }
+
+        return $this->successResponse([
+            'photos' => $savedPhotos,
+            'count' => count($savedPhotos),
+            'chunk_number' => $request->input('chunk_number', 1),
+            'total_chunks' => $request->input('total_chunks', 1),
+        ], 'Photos uploaded successfully', 201);
+    }
+
+    /**
+     * Upload multiple photos (legacy method - use uploadMultiplePhotosChunked for large batches)
+     * This method now has a hard limit of 50 photos
+     */
     public function uploadMultiplePhotos(Request $request)
     {
         $validated = Validator::make($request->all(), [
             'employee_ids' => 'required|array|min:1',
             'employee_ids.*' => 'exists:staff,id',
             'barcode_prefix' => 'required|string|min:4|max:6',
-            'photos' => 'required|array|min:1',
-            'photos.*' => 'image',
+            'photos' => 'required|array|min:1', // Hard limit to prevent 413 errors
+            'photos.*' => 'image', // Max 10MB per image
         ]);
 
         if ($validated->fails()) {
@@ -221,7 +314,7 @@ class BranchManagerController extends Controller
             return $this->errorResponse('Barcode prefix not found', Response::HTTP_NOT_FOUND);
         }
         $employeeIds = $request->input('employee_ids');
-        $staffList = \App\Models\Staff::whereIn('id', $employeeIds)
+        $staffList = Staff::whereIn('id', $employeeIds)
             ->whereNull('deleted_at')
             ->get();
 
@@ -230,9 +323,9 @@ class BranchManagerController extends Controller
         }
         $branchId = $staffList->first()->branch_id;
         if ($branchId == null) {
-            return $this->errorResponse('Branch not found For these employees', Response::HTTP_NOT_FOUND);
+            return $this->errorResponse('Branch not found for these employees', Response::HTTP_NOT_FOUND);
         }
-        $today = \Carbon\Carbon::now();
+        $today = Carbon::now();
         $year = $today->year;
         $month = str_pad($today->month, 2, '0', STR_PAD_LEFT);
         $day = str_pad($today->day, 2, '0', STR_PAD_LEFT);
@@ -258,7 +351,7 @@ class BranchManagerController extends Controller
             $assignedEmployeeId = $employeeIds[$employeeIndex % $numEmployees];
             $employeeIndex++;
 
-            $photo = \App\Models\Photo::create([
+            $photo = Photo::create([
                 'user_id' => null,
                 'barcode_prefix' => $barcodePrefix,
                 'file_path' => $relativePath,

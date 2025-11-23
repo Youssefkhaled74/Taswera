@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\StickerController;
 
 use App\Http\Controllers\Api\PhotoLookupController;
 use App\Http\Controllers\Api\BranchManagerController;
+use App\Http\Controllers\Api\TemporaryPhotoController;
 use App\Http\Controllers\Api\UserInterfaceController;
 use App\Http\Controllers\Api\PaymentOffLineController;
 use App\Http\Controllers\Api\OnlineDashboard\AdminController;
@@ -96,11 +97,21 @@ Route::prefix('staff')->group(function () {
 });
 
 Route::prefix('branch-manager')->group(function () {
+    // Legacy bulk upload methods
     Route::post('/photos/upload', [BranchManagerController::class, 'uploadMultiplePhotos']);
+    Route::post('/photos/upload-chunked', [BranchManagerController::class, 'uploadMultiplePhotosChunked']);
     
     // Invoice routes for branch manager
     Route::post('invoices/{barcodePrefix}', [InvoiceController::class, 'store']);
     Route::post('/invoices/update-total/{barcodePrefix}', [InvoiceController::class, 'updateTotalAmount']);
+});
+
+// Temporary Photos - Approval Workflow Routes
+Route::prefix('temp')->group(function () {
+    Route::post('/upload-photo', [TemporaryPhotoController::class, 'uploadPhoto']);
+    Route::post('/approve-photos', [TemporaryPhotoController::class, 'approvePhotos']);
+    Route::get('/pending-photos', [TemporaryPhotoController::class, 'getPendingPhotos']);
+    Route::delete('/photos/{id}', [TemporaryPhotoController::class, 'deletePhoto']);
 });
 // Branch Manager Protected Routes
 Route::middleware(['auth:branch-manager'])->prefix('branch-manager')->group(function () {
