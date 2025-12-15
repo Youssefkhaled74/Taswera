@@ -20,7 +20,11 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\PhotoSelected;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Str;
 use App\Models\PhotoSelection;
+use App\Models\TemporaryPhotoCompressed;
 
 class UserInterfaceController extends Controller
 {
@@ -510,12 +514,39 @@ class UserInterfaceController extends Controller
             return $this->errorResponse('Invalid manager credentials.', Response::HTTP_UNAUTHORIZED);
         }
 
-        $twoDaysAgo = now()->subDays(2);
+        // Determine retention period (days). Default: 2 days. If request sends 0,
+        // compressed temp photos will be deleted regardless of age.
+        $periodDays = $request->input('period_days');
+        if (is_null($periodDays)) {
+            $periodDays = 2;
+        }
+        // Validate integer and non-negative
+        if (!is_numeric($periodDays) || (int) $periodDays < 0) {
+            return $this->errorResponse('period_days must be a non-negative integer', Response::HTTP_BAD_REQUEST);
+        }
+        $periodDays = (int) $periodDays;
 
-        // Get users to delete
-        $userIdsToDelete = User::whereNull('phone_number')
-            ->orWhere('updated_at', '<', $twoDaysAgo)
-            ->pluck('id');
+        $twoDaysAgo = $periodDays > 0 ? now()->subDays($periodDays) : null;
+
+        // dry_run: if true, do not delete anything, only report what would be deleted
+        $dryRun = filter_var($request->input('dry_run'), FILTER_VALIDATE_BOOLEAN);
+
+        // prepare collectors for dry-run reporting
+        $wouldDeleteFiles = [];
+        $wouldDeleteDirs = [];
+
+        // Get users to delete.
+        // - If period_days == 0: select ALL users (we will still exclude those referenced in invoices).
+        // - Otherwise: select users with NULL phone OR updated_at older than cutoff.
+        if ($periodDays === 0) {
+            $userIdsToDelete = User::pluck('id');
+        } else {
+            $userQuery = User::whereNull('phone_number');
+            if ($twoDaysAgo) {
+                $userQuery = $userQuery->orWhere('updated_at', '<', $twoDaysAgo);
+            }
+            $userIdsToDelete = $userQuery->pluck('id');
+        }
 
         // Get IDs of users referenced in invoices
         $referencedUserIds = DB::table('invoices')
@@ -528,20 +559,226 @@ class UserInterfaceController extends Controller
         // Get barcodes for users to be deleted
         $barcodes = User::whereIn('id', $safeToDeleteUserIds)->pluck('barcode')->filter()->unique()->toArray();
 
-        // Delete users
-        $deletedUsersCount = User::whereIn('id', $safeToDeleteUserIds)->delete();
-
-        // Delete related photos and photo_selected
-        if (!empty($barcodes)) {
-            $deletedPhotosCount = Photo::whereIn('barcode_prefix', $barcodes)->delete();
-            $deletedPhotoSelectedCount = PhotoSelected::whereIn('barcode_prefix', $barcodes)->delete();
+        // Delete users (or report in dry-run)
+        if ($dryRun) {
+            $deletedUsersCount = $safeToDeleteUserIds->count();
+        } else {
+            $deletedUsersCount = User::whereIn('id', $safeToDeleteUserIds)->delete();
         }
-        return $this->successResponse([
+
+        // Delete related photos, photo_selected and compressed temporary photos
+        $deletedPhotosCount = 0;
+        $deletedPhotoSelectedCount = 0;
+        $deletedCompressedCount = 0;
+        $deletedPhotoFilesCount = 0;
+        $deletedCompressedFilesCount = 0;
+        if (!empty($barcodes)) {
+            // Delete Photo files and records according to periodDays
+            $photoQuery = Photo::whereIn('barcode_prefix', $barcodes);
+            if ($twoDaysAgo) {
+                $photoQuery = $photoQuery->where('created_at', '<', $twoDaysAgo);
+            }
+            $photosToDelete = $photoQuery->get();
+            foreach ($photosToDelete as $p) {
+                // delete main file
+                if (!empty($p->file_path)) {
+                    $fp = $p->file_path;
+                    // strip full URL if present
+                    if (Str::startsWith($fp, 'http')) {
+                        // remove protocol+host
+                        $fp = parse_url($fp, PHP_URL_PATH) ?: $fp;
+                    }
+                    // handle /storage/... paths
+                    if (Str::startsWith($fp, '/storage/')) {
+                        $rel = ltrim(Str::after($fp, '/storage/'), '/');
+                        $abs = storage_path('app/public/' . $rel);
+                        if ($dryRun) {
+                            $wouldDeleteFiles[] = $abs;
+                        } else {
+                            if (Storage::disk('public')->delete($rel)) {
+                                $deletedPhotoFilesCount++;
+                            }
+                        }
+                    } else {
+                        $abs = public_path(ltrim($fp, '/'));
+                        if ($dryRun) {
+                            $wouldDeleteFiles[] = $abs;
+                        } else {
+                            if (File::exists($abs)) {
+                                if (File::delete($abs)) {
+                                    $deletedPhotoFilesCount++;
+                                }
+                            }
+                        }
+                    }
+                }
+                // delete thumbnail if exists
+                if (!empty($p->thumbnail_path)) {
+                    $tp = $p->thumbnail_path;
+                    if (Str::startsWith($tp, 'http')) {
+                        $tp = parse_url($tp, PHP_URL_PATH) ?: $tp;
+                    }
+                    if (Str::startsWith($tp, '/storage/')) {
+                        $rel = ltrim(Str::after($tp, '/storage/'), '/');
+                        $abs = storage_path('app/public/' . $rel);
+                        if ($dryRun) {
+                            $wouldDeleteFiles[] = $abs;
+                        } else {
+                            if (Storage::disk('public')->delete($rel)) {
+                                $deletedPhotoFilesCount++;
+                            }
+                        }
+                    } else {
+                        $abs = public_path(ltrim($tp, '/'));
+                        if ($dryRun) {
+                            $wouldDeleteFiles[] = $abs;
+                        } else {
+                            if (File::exists($abs)) {
+                                if (File::delete($abs)) {
+                                    $deletedPhotoFilesCount++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // DB deletion or dry-run count
+            if ($dryRun) {
+                $deletedPhotosCount = $photosToDelete->count();
+            } else {
+                $deletedPhotosCount = $photoQuery->delete();
+            }
+
+            // Delete PhotoSelected records (no file deletion here)
+            if ($dryRun) {
+                $deletedPhotoSelectedCount = PhotoSelected::whereIn('barcode_prefix', $barcodes)->count();
+            } else {
+                $deletedPhotoSelectedCount = PhotoSelected::whereIn('barcode_prefix', $barcodes)->delete();
+            }
+
+            // Delete compressed temp photos and their files according to periodDays
+            $compressedQuery = TemporaryPhotoCompressed::whereIn('barcode_prefix', $barcodes);
+            if ($twoDaysAgo) {
+                $compressedQuery = $compressedQuery->where('created_at', '<', $twoDaysAgo);
+            }
+            $compressedToDelete = $compressedQuery->get();
+            foreach ($compressedToDelete as $c) {
+                if (!empty($c->file_path)) {
+                    $fp = $c->file_path;
+                    if (Str::startsWith($fp, 'http')) {
+                        $fp = parse_url($fp, PHP_URL_PATH) ?: $fp;
+                    }
+                    if (Str::startsWith($fp, '/storage/')) {
+                        $rel = ltrim(Str::after($fp, '/storage/'), '/');
+                        $abs = storage_path('app/public/' . $rel);
+                        if ($dryRun) {
+                            $wouldDeleteFiles[] = $abs;
+                        } else {
+                            if (Storage::disk('public')->delete($rel)) {
+                                $deletedCompressedFilesCount++;
+                            }
+                        }
+                    } else {
+                        $abs = public_path(ltrim($fp, '/'));
+                        if ($dryRun) {
+                            $wouldDeleteFiles[] = $abs;
+                        } else {
+                            if (File::exists($abs)) {
+                                if (File::delete($abs)) {
+                                    $deletedCompressedFilesCount++;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!empty($c->thumbnail_path)) {
+                    $tp = $c->thumbnail_path;
+                    if (Str::startsWith($tp, 'http')) {
+                        $tp = parse_url($tp, PHP_URL_PATH) ?: $tp;
+                    }
+                    if (Str::startsWith($tp, '/storage/')) {
+                        $rel = ltrim(Str::after($tp, '/storage/'), '/');
+                        $abs = storage_path('app/public/' . $rel);
+                        if ($dryRun) {
+                            $wouldDeleteFiles[] = $abs;
+                        } else {
+                            if (Storage::disk('public')->delete($rel)) {
+                                $deletedCompressedFilesCount++;
+                            }
+                        }
+                    } else {
+                        $abs = public_path(ltrim($tp, '/'));
+                        if ($dryRun) {
+                            $wouldDeleteFiles[] = $abs;
+                        } else {
+                            if (File::exists($abs)) {
+                                if (File::delete($abs)) {
+                                    $deletedCompressedFilesCount++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if ($dryRun) {
+                $deletedCompressedCount = $compressedToDelete->count();
+            } else {
+                $deletedCompressedCount = $compressedQuery->delete();
+            }
+
+            // Directory cleanup: remove empty folders under photos/{year}/..., but keep the year folder
+            // We only attempt cleanup when not dry-run, but we report candidate dirs in dry-run.
+            foreach ($wouldDeleteFiles as $absPath) {
+                // determine dir for this file
+                $dir = dirname($absPath);
+                // try to find the photos root and year segment
+                $photosPos = strpos($absPath, DIRECTORY_SEPARATOR . 'photos' . DIRECTORY_SEPARATOR);
+                if ($photosPos === false) {
+                    continue;
+                }
+                $after = substr($absPath, $photosPos + strlen(DIRECTORY_SEPARATOR . 'photos' . DIRECTORY_SEPARATOR));
+                $parts = explode(DIRECTORY_SEPARATOR, $after);
+                $year = $parts[0] ?? null;
+                if (!$year) {
+                    continue;
+                }
+                $yearDir = public_path('photos' . DIRECTORY_SEPARATOR . $year);
+                // climb up removing empty dirs until yearDir
+                $cur = $dir;
+                while ($cur && strpos($cur, $yearDir) === 0 && $cur !== $yearDir) {
+                    if (is_dir($cur) && count(scandir($cur)) == 2) { // empty
+                        if ($dryRun) {
+                            $wouldDeleteDirs[] = $cur;
+                        } else {
+                            @rmdir($cur);
+                        }
+                        $cur = dirname($cur);
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+
+        $response = [
             'message' => 'Reset completed.',
             'deleted_users' => $deletedUsersCount,
             'deleted_photos' => $deletedPhotosCount,
             'deleted_photo_selected' => $deletedPhotoSelectedCount,
+            'deleted_compressed_temp_photos' => $deletedCompressedCount,
+            'deleted_photo_files' => $deletedPhotoFilesCount,
+            'deleted_compressed_files' => $deletedCompressedFilesCount,
+            'deleted_files_total' => $deletedPhotoFilesCount + $deletedCompressedFilesCount,
+            'period_days_used' => $periodDays,
             'barcodes' => $barcodes
-        ], 'Reset completed.');
+        ];
+
+        if ($dryRun) {
+            $response['dry_run'] = true;
+            $response['would_delete_files'] = array_values(array_unique($wouldDeleteFiles));
+            $response['would_delete_dirs'] = array_values(array_unique($wouldDeleteDirs));
+        }
+
+        return $this->successResponse($response, 'Reset completed.');
     }
 }

@@ -47,6 +47,7 @@ Route::prefix('user-interface')->group(function () {
     Route::get('photos/ready-to-print', [UserInterfaceController::class, 'getPhotosReadyToPrint'])->name('user.photos.ready');
     Route::post('assign/user-qr', [UserInterfaceController::class, 'createUserDependOnQrCode']);
     Route::get('get-photos', [PhotoLookupController::class, 'getPhotosByBarcodePrefix']);
+    Route::get('compressed-photos', [PhotoLookupController::class, 'getCompressedPhotosByBarcodePrefix']);
     Route::post('reset-barcodes', [UserInterfaceController::class, 'resetBarCodes']);
     Route::get('/frames', [FrameController::class, 'index']);
     Route::get('/stickers', [StickerController::class, 'index']);

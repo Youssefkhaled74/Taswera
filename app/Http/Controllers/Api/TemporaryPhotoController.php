@@ -9,6 +9,7 @@ use App\Traits\ApiResponse;
 use Illuminate\Support\Str;
 use Illuminate\Http\Request;
 use App\Models\TemporaryPhoto;
+use App\Models\TemporaryPhotoCompressed;
 use Illuminate\Http\Response;
 use Illuminate\Http\JsonResponse;
 use App\Http\Controllers\Controller;
@@ -43,6 +44,7 @@ class TemporaryPhotoController extends Controller
             'employee_id' => 'required|exists:staff,id',
             'barcode_prefix' => 'required|string|min:4|max:6',
             'photo' => 'required|image', // Max 10MB
+            'photo_compressed' => 'nullable|image', // optional compressed photo
         ]);
 
         if ($validator->fails()) {
@@ -116,12 +118,42 @@ class TemporaryPhotoController extends Controller
             'is_edited' => false,
         ]);
 
-        // Add full URL to file_path for response
+        // Process optional compressed photo and save record in compressed temporary table
+        $temporaryPhotoCompressedArray = null;
+        if ($request->hasFile('photo_compressed')) {
+            $compressedFile = $request->file('photo_compressed');
+            $compressedUnique = Str::random(6);
+            $compressedFilename = $barcodePrefix . '_compressed_' . $compressedUnique . '.' . $compressedFile->getClientOriginalExtension();
+
+            // Move compressed file to same directory
+            $compressedFile->move($directory, $compressedFilename);
+
+            $compressedRelativePath = "/photos/$year/$month/$day/$barcodePrefix/$compressedFilename";
+
+            $temporaryPhotoCompressed = TemporaryPhotoCompressed::create([
+                'user_id' => null,
+                'barcode_prefix' => (string)$barcodePrefix,
+                'file_path' => (string)$compressedRelativePath,
+                'original_filename' => (string)$compressedFilename,
+                'temporary_photo_id' => $temporaryPhoto->id,
+                'uploaded_by' => (int)$employeeId,
+                'branch_id' => (int)$branchId,
+                'status' => 'pending',
+                'sync_status' => 'pending',
+                'is_edited' => false,
+            ]);
+
+            $temporaryPhotoCompressedArray = $temporaryPhotoCompressed->toArray();
+            $temporaryPhotoCompressedArray['file_path'] = config('app.url') . $temporaryPhotoCompressed->file_path;
+        }
+
+        // Add full URL to file_path for response (main photo)
         $temporaryPhotoArray = $temporaryPhoto->toArray();
         $temporaryPhotoArray['file_path'] = config('app.url') . $temporaryPhoto->file_path;
 
         return $this->successResponse([
             'temporary_photo' => $temporaryPhotoArray,
+            'temporary_photo_compressed' => $temporaryPhotoCompressedArray,
             'message' => 'Photo uploaded to temporary storage. Waiting for approval.',
         ], 'Photo uploaded successfully', 201);
     }

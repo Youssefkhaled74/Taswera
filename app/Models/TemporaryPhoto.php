@@ -105,6 +105,16 @@ class TemporaryPhoto extends Model
             'metadata' => $this->metadata,
         ]);
 
+        // Map compressed temporary photo that was uploaded together with this temporary photo
+        try {
+            \App\Models\TemporaryPhotoCompressed::where('temporary_photo_id', $this->id)
+                ->whereNull('photo_id')
+                ->update(['photo_id' => $photo->id]);
+        } catch (\Exception $e) {
+            // Don't block approval on mapping errors; log if necessary
+            // logger()->error('Failed to map compressed photos to approved photo', ['error' => $e->getMessage()]);
+        }
+
         // Delete from temporary table
         $this->delete();
 

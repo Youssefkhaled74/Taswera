@@ -4,7 +4,9 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PhotoResource;
+use App\Http\Resources\TemporaryPhotoCompressedResource;
 use App\Models\Photo;
+use App\Models\TemporaryPhotoCompressed;
 use App\Models\User;
 use App\Models\PhotoSelection;
 use App\Models\PhotoSelected;
@@ -43,6 +45,31 @@ class PhotoLookupController extends Controller
         return $this->successResponse([
             'photos' => PhotoResource::collection($photos)->resolve(),
         ], 'Photos retrieved successfully');
+    }
+
+    /**
+     * Get compressed temporary photos by barcode prefix
+     */
+    public function getCompressedPhotosByBarcodePrefix(Request $request): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'barcode_prefix' => 'required|string|min:4',
+        ]);
+
+        if ($validator->fails()) {
+            return $this->errorResponse($validator->errors()->first(), Response::HTTP_BAD_REQUEST);
+        }
+
+        $barcodePrefix = $request->query('barcode_prefix');
+
+        $photos = TemporaryPhotoCompressed::with(['uploader', 'branch', 'photo', 'temporaryPhoto'])
+            ->where('barcode_prefix', $barcodePrefix)
+            ->orderBy('created_at', 'desc')
+            ->get();
+
+        return $this->successResponse([
+            'photos' => TemporaryPhotoCompressedResource::collection($photos)->resolve(),
+        ], 'Compressed temporary photos retrieved successfully');
     }
     public function selectAndClonePhotos(Request $request): JsonResponse
     {
