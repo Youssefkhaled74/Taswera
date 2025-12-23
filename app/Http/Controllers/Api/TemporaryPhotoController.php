@@ -43,8 +43,8 @@ class TemporaryPhotoController extends Controller
         $validator = Validator::make($request->all(), [
             'employee_id' => 'required|exists:staff,id',
             'barcode_prefix' => 'required|string|min:4|max:6',
-            'photo' => 'required|image', // Max 10MB
-            'photo_compressed' => 'nullable|image', // optional compressed photo
+            'photo' => 'required|image',
+            'photo_compressed' => 'nullable|image',
         ]);
 
         if ($validator->fails()) {

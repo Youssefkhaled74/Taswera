@@ -68,7 +68,7 @@ class PhotoController extends Controller
         $page = $request->input('page', 1);
 
         $query = Photo::with(['staff', 'branch'])
-            ->where('staff_id', Auth::id())
+            ->where('uploaded_by', Auth::id())
             ->latest();
 
         return $this->successResponse(
@@ -99,7 +99,7 @@ class PhotoController extends Controller
 
                     $uploadedPhotos[] = Photo::create([
                         'file_path' => $path,
-                        'staff_id' => Auth::id(),
+                        'uploaded_by' => Auth::id(),
                         'branch_id' => Auth::user()->branch_id,
                         'status' => 'pending',
                         'sync_status' => 'pending',
@@ -146,7 +146,7 @@ class PhotoController extends Controller
     public function destroy(Photo $photo): JsonResponse
     {
         // Only allow deletion if photo belongs to the staff member or is in their branch
-        if ($photo->staff_id !== Auth::id() && $photo->branch_id !== Auth::user()->branch_id) {
+        if ($photo->uploaded_by !== Auth::id() && $photo->branch_id !== Auth::user()->branch_id) {
             return $this->errorResponse('Unauthorized', Response::HTTP_FORBIDDEN);
         }
 
@@ -255,18 +255,75 @@ class PhotoController extends Controller
     /**
      * Get all unique 8-digit barcodes from photos uploaded by a specific staff member
      */
-    public function getStaffUploadedBarcodes(): JsonResponse
+    public function getStaffUploadedBarcodes(Request $request): JsonResponse
     {
-        // Query unique barcode_prefix values for photos uploaded by the staff member
-        $barcodes = Photo::distinct()
-            ->pluck('barcode_prefix')
-            ->filter()
-            ->values();
+        // Allow filtering by staff id via query param, otherwise return for branch
+        $staffId = $request->query('staff_id');
+
+        $query = Photo::whereNotNull('barcode_prefix');
+
+        if ($staffId) {
+            $query->where('uploaded_by', $staffId);
+        } else {
+            $branchId = Auth::user()->branch_id ?? null;
+            if ($branchId) {
+                $query->where('branch_id', $branchId);
+            }
+        }
+
+        // Load the necessary fields and compute total file sizes per barcode
+        $photos = $query->get(['barcode_prefix', 'file_path', 'created_at']);
+
+        $grouped = $photos->groupBy('barcode_prefix');
+
+        $barcodes = $grouped->map(function ($items, $barcode) {
+            $totalBytes = 0;
+            $latest = null;
+
+            foreach ($items as $item) {
+                $path = ltrim($item->file_path, '/');
+                $fullPath = public_path($path);
+                if (is_file($fullPath)) {
+                    $totalBytes += filesize($fullPath);
+                }
+
+                if (!$latest || $item->created_at > $latest) {
+                    $latest = $item->created_at;
+                }
+            }
+
+            return [
+                'barcode' => $barcode,
+                // total size in bytes
+                'size_bytes' => (int) $totalBytes,
+                // human readable size
+                'size' => $this->humanReadableBytes((int) $totalBytes),
+                'date' => $latest ? (string) $latest : null,
+            ];
+        })->values();
 
         return $this->successResponse(
             ['barcodes' => $barcodes],
             'Staff uploaded barcodes retrieved successfully'
         );
+    }
+
+    /**
+     * Convert bytes to human readable string (e.g., "1.2 MB")
+     */
+    private function humanReadableBytes(int $bytes, int $decimals = 2): string
+    {
+        if ($bytes <= 0) {
+            return '0 B';
+        }
+
+        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        $pow = floor(log($bytes, 1024));
+        $pow = (int) min($pow, count($units) - 1);
+
+        $value = $bytes / (1024 ** $pow);
+
+        return round($value, $decimals) . ' ' . $units[$pow];
     }
 
     /**

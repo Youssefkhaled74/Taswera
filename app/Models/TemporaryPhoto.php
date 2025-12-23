@@ -116,7 +116,7 @@ class TemporaryPhoto extends Model
         }
 
         // Delete from temporary table
-        $this->delete();
+        // $this->delete();
 
         return $photo;
     }
